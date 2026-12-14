@@ -62,10 +62,32 @@ async function load(){
  const files=tx.objectStore('uploads')
  const [data,ids,objects]=await Promise.all([read(tx.objectStore('records').get('data')),read(files.getAllKeys()),read(files.getAll())])
  ids.forEach((id,i)=>blobs.set(id,objects[i]))
- if(data){current=data;return}
+ if(data){current=data;await samplePhotos(data);return}
  const fresh=structuredClone(sample)
  for(const e of fresh.entries)e.date=today()
- await commit({...fresh,history:[],prices:{},user:{name:'Demo',id:'demo',owner:1,demo:true}})
+ await samplePhotos({...fresh,history:[],prices:{},user:{name:'Demo',id:'demo',owner:1,demo:true}})
+}
+async function samplePhotos(data){
+ if(data.samplePhotosV1)return
+ const uploads=[]
+ const d=structuredClone(data)
+ for(const [id,kind,number,filename] of [['b','Słup','05','slup'],['a','Studnia','S-01','studnia']]){
+  const e=d.entries.find(x=>x.id===id)
+  if(!e)continue
+  const o=d.orders.find(x=>x.id===e.order)
+  if(!o)continue
+  const resp=await fetch('./'+filename+'.jpg')
+  if(!resp.ok)throw Error('Nie udało się wczytać zdjęć demonstracyjnych. Odśwież stronę.')
+  const file=await resp.blob(),fileId=uid()
+  uploads.push([fileId,file])
+  e.files.push({id:fileId,kind,number,example:true,name:filename+'-AI.jpg',type:'image/jpeg',size:file.size})
+  o.start??=e.date;o.end??=weekOf(e.date).end
+ }
+ const customer=d.clients.find(x=>x.id==='klient')
+ if(customer)customer.contact??='ul. Przykładowa 12, Nowa Wieś\nbiuro@sieci.example'
+ d.issuer??='OpticPro\nul. Testowa 4, Brzozowo\nkontakt@opticpro.example'
+ d.samplePhotosV1=true
+ await commit(d,uploads)
 }
 function valid(value){
  if(!value?.trim())throw Error('Uzupełnij nazwę')
@@ -96,6 +118,11 @@ async function api(url,b){
    Object.assign(result,{name,parent:p.id,status:b.status,place:b.place.trim()})
    for(const e of d.entries)if(e.order===result.id)e.project=p.id
   }
+ }else if(url==='meta'){
+  d.issuer=b.issuer
+  d.clients.find(c=>c.id===b.clientId).contact=b.contact
+  for(const x of b.orders)Object.assign(d.orders.find(o=>o.id===x.id),x)
+  result={name:'Dane raportu'};action='Zapisano'
  }else if(url==='prices'){
   d.prices[b.id]=b.rates;result={id:b.id};action='Poprawiono stawki'
  }else if(url==='entry'){
@@ -149,11 +176,11 @@ async function makeReport(url){
   groups=s.projects.map(p=>{
    const orders=s.orders.filter(o=>p.id===o.parent&&ids.includes(o.id))
    const selected=s.entries.filter(e=>!e.plan&&orders.some(o=>o.id===e.order)&&(!subset||subset.includes(e.id)))
-   return {name:p.name,orders:orders.map(o=>o.name),entries:structuredClone(selected).map(e=>({...e,orderName:order(e.order).name}))}
+   return {name:p.name,orders:orders.map(o=>o.name),entries:structuredClone(selected).map(e=>({...e,orderName:order(e.order).name,schedule:order(e.order)}))}
   }).filter(g=>g.entries.length)
  }
  if(photos)for(const e of groups.flatMap(g=>g.entries))for(const f of e.files)if(['image/jpeg','image/png'].includes(f.type))f.path=await blobs.get(f.id).arrayBuffer()
- const object=URL.createObjectURL(await report(heading,groups,photos))
+ const object=URL.createObjectURL(await report(heading,groups,photos,{week:args.has('week'),demo:true,issuer:s.issuer,customer:client(args.get('client'))?.contact,details:args.get('details')==='1'}))
  dlg.addEventListener('close',()=>URL.revokeObjectURL(object),{once:true})
  return object
 }
@@ -299,7 +326,7 @@ function weeklyPage(){
  const groups=weekly(s,week)
  const total=sum(groups.flatMap(g=>g.entries)).q
  const pdf=(team)=>show('Tydzien-'+week.start+'.pdf','application/pdf','/report.pdf?week='+week.start+(team===undefined?'':'&team='+encodeURIComponent(team)))
- $('#body').innerHTML=`<h1>Rozliczenie ekip</h1>
+ $('#body').innerHTML=`${reportTabs(true)}
  <div class="row between">${btn('prevweek','','chevron-left','square')}<label class="period">${week.label}<input aria-label="Wybierz dzień tygodnia" type="date" id="day" value="${weekDate}"></label>${btn('nextweek','','chevron-right','square')}</div>
  <div class="row between"><small>Poniedziałek – niedziela</small>${btn('current','Bieżący tydzień','','flat')}</div>
  ${!groups.length?'<p class="panel">Brak wpisów z metrami w tym tygodniu.</p>':`
@@ -309,7 +336,7 @@ function weeklyPage(){
  ${g.entries.map(e=>`<div class="row between"><small>${h([e.date,e.orderName,e.place].filter(Boolean).join(' · '))}<br>${h(lines(e).join(' · '))}</small>${btn('adjust:'+e.id,'Edytuj','','flat')}</div>`).join('')}
  ${btn('team-pdf:'+i,g.id?'PDF dla ekipy':'PDF bez przypisania','file-text','tint')}</details>`).join('')}
  ${btn('week-pdf','PDF za tydzień','file-text','primary')}`}
- ${btn('reports','Raport ze zleceń','folder-open')}`
+ `
  const draw=date=>{if(weekOf(date)){weekDate=date;weeklyPage()}}
  $('#day').onchange=e=>draw(e.target.value)
  for(const [name,n] of [['prevweek',-1],['nextweek',1]])$('[data-act='+name+']').onclick=()=>draw(weekOf(weekDate,n).start)
@@ -317,28 +344,95 @@ function weeklyPage(){
  if(groups.length)$('[data-act=week-pdf]').onclick=()=>pdf()
  all('[data-act^="team-pdf:"]').forEach((el,i)=>el.onclick=()=>pdf(groups[i].id))
 }
+function reportTabs(week=false){
+ return `<h1>Raporty</h1>${s.user.owner?`<div class="report-tabs grid">${btn('reports','Zlecenia','folder-open',week?'':'on')}${btn('weekly','Tygodniówki','calendar-days',week?'on':'')}</div>`:''}`
+}
 function reportPage(o){
- $('#body').innerHTML=`<h1>Raport PDF</h1>${!s.clients.length?'<p>Najpierw dodaj zlecenie.</p>':`<label>Zleceniodawca<select id="client">${opts(s.clients,o&&project(o.parent).parent)}</select></label><div id="groups" class="stack"></div><details><summary>Rozliczenie częściowe</summary><div id="parts" class="stack"></div></details><div class="panel" id="summary"></div><label class="check"><input type="checkbox" id="photos">Dołącz zdjęcia JPG i PNG</label>${btn('generate','Podgląd raportu','file-text','primary')}`}`
- if(s.user.owner)$('#body h1').insertAdjacentHTML('afterend',btn('weekly','Rozliczenie tygodniowe ekip','calendar-days','tint'))
+ $('#body').innerHTML=reportTabs()+(!s.clients.length?'<p>Najpierw dodaj zlecenie.</p>':`
+ <label>Zleceniodawca<select id="client">${opts(s.clients,o&&project(o.parent).parent)}</select></label>
+ <div id="summary"></div>
+ <div class="report-action">${btn('generate','Podgląd PDF','file-text','primary')}</div>
+ <div id="groups" class="list"></div>
+ <details id="setupPDF"><summary>Dane firm i termin zlecenia</summary><div id="parties" class="stack"></div></details>
+ <details><summary>Rozliczenie częściowe</summary><div id="parts" class="stack"></div></details>
+ <div class="list report-options"><label class="check"><input type="checkbox" id="photos" checked>Dokumentacja zdjęciowa <span id="photoCount"></span></label>
+ <div id="photoStrip"></div>
+ <label class="check"><input type="checkbox" id="notes">Dołącz wpisy i uwagi z terenu</label></div>
+`)
  if(!s.clients.length)return
  const selected=()=>all('.pick:checked').map(el=>el.value)
  const included=()=>all('#parts input:checked').map(i=>i.value)
+ const period=x=>[x.start?'od '+x.start.split('-').reverse().join('.'):null,x.end?'do '+x.end.split('-').reverse().join('.'):null].filter(Boolean).join(' ')
+ const excluded=new Set()
+ const picks=()=>{const ids=new Set(included());return s.entries.filter(e=>ids.has(e.id))}
+ function parties(){
+  const c=client($('#client').value)
+  const field=(id,label,value,example)=>`<label>${label}<textarea maxlength="320" id="${id}" rows="3" placeholder="${example}">${h(value)}</textarea></label>`
+  $('#parties').innerHTML=`${field('customer',h(c.name),c.contact,'Adres, NIP lub kontakt')}${field('issuer','Wykonawca',s.issuer??'OpticPro','Nazwa, adres, NIP lub kontakt')}
+  ${selected().map(id=>{const x=order(id);return `<div class="dates" data-id="${x.id}"><h3>${h(x.name)}</h3><div class="grid">${input('start','Od',x.start,'type="date"')}${input('end','Do',x.end,'type="date"')}</div></div>`}).join('')}
+  ${s.user.owner?btn('save-meta','Zapisz dane','','tint'):''}`
+  if(!s.user.owner)all('#parties input,#parties textarea').forEach(x=>x.disabled=true)
+  else $('[data-act=save-meta]').onclick=async()=>{try{await saveMeta();notify('Zapisano dane raportu');$('#setupPDF').open=false}catch(e){notify(e.message)}}
+ }
+ async function saveMeta(){
+  if(!s.user.owner)return
+  const clientId=$('#client').value
+  const orders=all('.dates').map(x=>({id:x.dataset.id,start:x.querySelector('[name=start]').value,end:x.querySelector('[name=end]').value}))
+  const contact=$('#customer').value.trim(),issuer=$('#issuer').value.trim()
+  if(orders.some(x=>x.start&&x.end&&x.start>x.end)){ $('#setupPDF').open=true;throw Error('Koniec zlecenia wypada przed początkiem.') }
+  if(orders.every(x=>(order(x.id).start||'')===x.start&&(order(x.id).end||'')===x.end)&&(client(clientId).contact||'')===contact&&(s.issuer??'OpticPro')===issuer)return
+  await api('meta',{clientId,contact,issuer,orders})
+  s.issuer=issuer;client(clientId).contact=contact
+  orders.forEach(x=>{
+   const item=Object.assign(order(x.id),x)
+   const row=all('.pick').find(el=>el.value===x.id)
+   if(row)row.closest('label').querySelector('small').textContent=[item.place,period(item)].filter(Boolean).join(' · ')
+  })
+ }
  function count(rebuild=true){
   const ids=selected()
-  if(rebuild)$('#parts').innerHTML=s.entries.filter(e=>ids.includes(e.order)&&!e.plan).map(e=>`<label class="check"><input type="checkbox" checked value="${e.id}">${h([order(e.order).name,e.date,e.place,lines(e).join(', ')||'Dokumentacja'].join(' · '))}</label>`).join('')
-  const picks=included()
-  $('#summary').innerHTML=`<h3>Zlecenia z wpisami (${new Set(s.entries.filter(e=>picks.includes(e.id)).map(e=>e.order)).size})</h3>${metrics(sum(s.entries.filter(e=>picks.includes(e.id))).q)}`
-  $('[data-act=generate]').disabled=!picks.length
+  if(rebuild){
+   $('#parts').innerHTML=s.entries.filter(e=>ids.includes(e.order)&&!e.plan).map(e=>`<label class="check"><input type="checkbox" ${excluded.has(e.id)?'':'checked'} value="${e.id}"><span>${h(order(e.order).name)}<br><small>${h(e.date.split('-').reverse().join('.'))} · ${fmt(e.q[0])} m trasy · ${fmt(e.q[1])} m kabla</small></span></label>`).join('')
+   const old=[...all('.dates')].map(x=>[x.dataset.id,...[...x.querySelectorAll('input')].map(el=>el.value)])
+   const previous=['customer','issuer'].map(id=>$('#'+id)?.value)
+   parties()
+   previous.forEach((v,i)=>{if(v!==undefined)$(i?'#issuer':'#customer').value=v})
+   for(const [id,start,end] of old){
+    const row=$('.dates[data-id="'+id+'"]')
+    if(row){row.querySelector('[name=start]').value=start;row.querySelector('[name=end]').value=end}
+   }
+   all('[data-act^="toggle:"]').forEach(b=>b.textContent=[...b.closest('section').querySelectorAll('.pick')].every(x=>x.checked)?'Odznacz':'Zaznacz wszystkie')
+  }
+  const es=picks(),q=sum(es).q
+  const pics=es.flatMap(e=>e.files).filter(f=>['image/jpeg','image/png'].includes(f.type))
+  $('#summary').innerHTML=`<div class="report-total grid"><div><small>Długość trasy</small><strong>${fmt(q[0])} m</strong></div><div><small>Kabel z zapasem</small><strong>${fmt(q[1])} m</strong></div></div>`
+  $('#photoCount').textContent='('+pics.length+')';$('#photoCount').title='JPG i PNG'
+  $('#photoStrip').innerHTML=pics.length?gallery(pics.slice(0,3)):'<small>Brak zdjęć JPG lub PNG w wybranych wpisach.</small>'
+  $('#photoStrip').hidden=!$('#photos').checked
+  $('[data-act=generate]').disabled=!es.length
  }
  function draw(){
-  $('#groups').innerHTML=s.projects.filter(p=>p.parent===$('#client').value).map(p=>`<section class="panel stack"><div class="row between"><h2>${h(p.name)}</h2>${btn('toggle:'+p.id,'Zaznacz / odznacz','','flat')}</div>${s.orders.filter(x=>x.parent===p.id).map(x=>`<label class="check"><input class="pick" type="checkbox" value="${x.id}" ${!o||o.id===x.id?'checked':''}>${h(x.name)}</label>`).join('')}</section>`).join('')
+  $('#parties').innerHTML=''
+  $('#groups').innerHTML=s.projects.filter(p=>p.parent===$('#client').value).map(p=>{
+   const list=s.orders.filter(x=>x.parent===p.id&&entries(x.id).some(e=>!e.plan))
+   if(!list.length)return ''
+   return `<section class="project-group"><div class="row between"><h3>${h(p.name)}</h3>${list.length>1?btn('toggle:'+p.id,'Zaznacz','','flat'):''}</div>${list.map(x=>`<label class="check"><input class="pick" type="checkbox" value="${x.id}" ${!o||o.id===x.id?'checked':''}><span>${h(x.name)}<small>${h([x.place,period(x)].filter(Boolean).join(' · '))}</small></span></label>`).join('')}</section>`
+  }).join('')||'<p class="panel">Brak wpisów do rozliczenia.</p>'
   all('[data-act^="toggle:"]').forEach(b=>b.onclick=()=>{const els=[...b.closest('section').querySelectorAll('input')],v=!els.every(x=>x.checked);els.forEach(x=>x.checked=v);count()})
   count()
  }
- $('#parts').onchange=()=>count(false)
- $('#client').onchange=()=>{o=null;draw()};$('#groups').onchange=count;draw()
- $('[data-act=generate]').onclick=()=>show('OpticPro.pdf','application/pdf','/report.pdf?client='+$('#client').value+'&ids='+selected().filter(id=>entries(id).some(e=>included().includes(e.id))).join(',')+(all('#parts input:not(:checked)').length?'&entries='+included().join(','):'')+'&photos='+Number($('#photos').checked))
+ $('#parts').onchange=e=>{if(e.target.checked)excluded.delete(e.target.value);else excluded.add(e.target.value);count(false)}
+ $('#client').onchange=()=>{o=null;draw()};$('#groups').onchange=()=>count();$('#photos').onchange=()=>count(false);draw()
+ $('[data-act=generate]').onclick=async()=>{
+  try{
+   await saveMeta()
+   const ids=[...new Set(picks().map(e=>e.order))]
+   const partial=all('#parts input:not(:checked)').length?'&entries='+included().join(','):''
+   await show('OpticPro.pdf','application/pdf','/report.pdf?client='+$('#client').value+'&ids='+ids.join(',')+partial+'&photos='+Number($('#photos').checked)+'&details='+Number($('#notes').checked))
+  }catch(e){notify(e.message)}
+ }
 }
+
 async function show(name,type,url){
  modal(name,'<div id="preview" class="stack">Wczytywanie…</div>')
  const el=$('#preview')

@@ -108,3 +108,26 @@ nav .primary{padding-inline:13px;font-size:14px}
 .plan{width:100%;flex-shrink:1}
 #picked input,#picked select{min-width:0}
 main,nav{max-width:510px}
+
+.report-tabs{padding:4px;background:#e4ecf3;border-radius:16px;gap:4px}
+.report-tabs button{font-size:14px;padding:8px 3px;background:transparent;color:#4f6880;gap:6px}
+.report-tabs .on{background:#fff;box-shadow:0 2px 6px #143d6614;color:#073c60}
+.report-total{background:#0b3556;color:white;border-radius:18px;padding:16px;gap:0}
+.report-total div+div{padding-left:14px;border-left:1px solid #39617b}
+.report-total small{color:#c3edf6}
+.report-total strong{display:block;font-size:clamp(21px,6vw,27px);line-height:1.45}
+.project-group{background:white;border-radius:18px;padding:8px 16px}
+.project-group h3{font-size:14px;color:#577188;padding-block:9px}
+.project-group .flat{font-size:13px;min-height:36px}
+.project-group label{border-top:1px solid #edf1f4;padding:11px 0;font-weight:800;font-size:16px;gap:13px}
+.project-group small{display:block;font-weight:600;font-size:12px}
+#body:has(.report-tabs){gap:11px}
+#body:has(.report-tabs) details:not(.crew){padding:10px 16px;font-size:14px}
+.report-action{position:sticky;top:6px;z-index:1}
+.report-action button{width:100%;background:#00d3ed;color:#052d4b;box-shadow:0 4px 12px #16375425}
+.report-options{padding:8px 4px}
+.report-options label{min-height:32px}
+#photoStrip .thumb{aspect-ratio:1.15}
+#parties textarea{resize:vertical}
+.dates{padding-top:10px;border-top:1px solid #d5e0eb}
+.dates input{font-size:14px;padding-inline:5px}
